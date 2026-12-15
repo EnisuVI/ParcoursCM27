@@ -144,6 +144,18 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, .3);
   }
   .leaflet-container { font-family: var(--font); }
+#printSheet { display: none; }
+@media print {
+  @page { size: A4; margin: 0; }
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body > *:not(#printSheet) { display: none !important; }
+  #printSheet { display: block; width: 210mm; height: 296mm; box-sizing: border-box; padding: 12mm 10mm 0; text-align: center; color: #1d2a1d; font-family: "Bricolage Grotesque", Helvetica, Arial, sans-serif; overflow: hidden; position: relative; }
+  #printSheet h2 { margin: 0; font-size: 22pt; }
+  #printSheet p { margin: 2mm 0 4mm; font-size: 12pt; }
+  #printSheet h3 { margin: 3mm 0 1mm; font-size: 10pt; text-align: left; }
+  #printSheet canvas { display: block; width: 190mm; height: 116mm; border: .2mm solid #c8ccc6; }
+  #printSheet small { position: absolute; left: 0; right: 0; bottom: 6mm; font-size: 7pt; color: #6e786e; }
+}
 </style>
 </head>
 <body>
@@ -178,11 +190,13 @@
 
   <div class="actions">
     <button type="button" class="btn" id="btnFit">Recentrer</button>
+    <button type="button" class="btn" id="btnPdf">Télécharger en PDF</button>
     <button type="button" class="btn primary" id="btnGpx">Télécharger le GPX</button>
   </div>
 </aside>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 /* =====================================================================
    RÉGLAGES — c'est ici que tu modifies l'apparence
@@ -379,6 +393,96 @@ const COORDS = [50.51798,2.60965,50.51677,2.61071,50.51628,2.61118,50.51598,2.61
     a.href = url; a.download = CONFIG.gpxFileName;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // Export PDF : une page A4 centrée, plan + satellite
+  const btnPdf = document.getElementById("btnPdf");
+  btnPdf.addEventListener("click", async () => {
+    const label = btnPdf.textContent;
+    btnPdf.disabled = true; btnPdf.textContent = "Création du PDF…";
+    try {
+      if (!window.jspdf) throw new Error("bibliothèque PDF non chargée");
+      const W = 1520, H = 928, T = 256;                 // 190 × 116 mm à 200 dpi
+      const proj = (p, z) => { const n = T * 2 ** z, s = Math.sin(p[0] * rad); return [(p[1] + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n]; };
+      const lats = pts.map(p => p[0]), lons = pts.map(p => p[1]);
+      const sw = [Math.min(...lats), Math.min(...lons)], ne = [Math.max(...lats), Math.max(...lons)];
+      let zf = 18;                                      // zoom qui cadre le tracé dans 760 × 464 px
+      for (; zf > 3; zf--) { const a = proj(sw, zf), b = proj(ne, zf); if (Math.abs(b[0] - a[0]) <= W / 2 - 70 && Math.abs(a[1] - b[1]) <= H / 2 - 70) break; }
+      const z = Math.min(zf + 1, 19), n = 2 ** z;      // tuiles plus fines : rendu net et texte lisible
+      const a0 = proj(sw, z), b0 = proj(ne, z);
+      const ox = (a0[0] + b0[0]) / 2 - W / 2, oy = (a0[1] + b0[1]) / 2 - H / 2;
+      const load = (src, cors) => new Promise(res => { const im = new Image(); if (cors) im.crossOrigin = "anonymous"; im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
+
+      async function render(key, cors) {
+        let miss = 0;
+        const c = document.createElement("canvas"); c.width = W; c.height = H;
+        const g = c.getContext("2d"); g.fillStyle = "#e8ebe4"; g.fillRect(0, 0, W, H);
+        const jobs = [];
+        for (let tx = Math.floor(ox / T); tx <= Math.floor((ox + W) / T); tx++)
+          for (let ty = Math.floor(oy / T); ty <= Math.floor((oy + H) / T); ty++) {
+            if (ty < 0 || ty >= n) continue;
+            const url = BASES[key]._url.replace("{z}", z).replace("{x}", ((tx % n) + n) % n).replace("{y}", ty);
+            jobs.push(load(url, cors).then(im => im ? g.drawImage(im, tx * T - ox, ty * T - oy) : miss++));
+          }
+        await Promise.all(jobs);
+        const P = p => { const q = proj(p, z); return [q[0] - ox, q[1] - oy]; };
+        g.lineJoin = g.lineCap = "round";
+        const path = () => { g.beginPath(); pts.forEach((p, i) => { const q = P(p); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); };
+        path(); g.strokeStyle = "#fff"; g.lineWidth = 13; g.stroke();
+        path(); g.strokeStyle = CONFIG.routeColor; g.lineWidth = 8; g.stroke();
+        g.font = "700 22px Helvetica, Arial, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+        for (let k = CONFIG.kmStep; k < total - 1; k += CONFIG.kmStep) {
+          const q = P(pointAt(k));
+          g.beginPath(); g.arc(q[0], q[1], 20, 0, 7); g.fillStyle = "#fff"; g.fill();
+          g.lineWidth = 4; g.strokeStyle = CONFIG.routeColor; g.stroke();
+          g.fillStyle = "#1d2a1d"; g.fillText(String(k), q[0], q[1] + 1);
+        }
+        const tag = (p, txt) => {
+          const q = P(p); g.font = "700 26px Helvetica, Arial, sans-serif"; g.textAlign = "left";
+          const w = g.measureText(txt).width + 28, x = q[0] + 18, y = q[1] - 46;
+          g.beginPath(); g.arc(q[0], q[1], 11, 0, 7); g.fillStyle = "#4e5d2a"; g.fill(); g.lineWidth = 4; g.strokeStyle = "#fff"; g.stroke();
+          g.fillStyle = "#4e5d2a"; g.beginPath(); g.roundRect(x, y, w, 40, 8); g.fill();
+          g.fillStyle = "#fff"; g.fillText(txt, x + 14, y + 21);
+        };
+        tag(pts[0], closed ? "Départ / arrivée" : "Départ");
+        if (!closed) tag(pts[pts.length - 1], "Arrivée");
+        return { c, miss };
+      }
+
+      // 1) PDF direct si les serveurs de tuiles autorisent la lecture des images
+      let r = [await render("plan", true), await render("sat", true)], imgs = null;
+      if (r[0].miss === 0 && r[1].miss === 0) { try { imgs = r.map(x => x.c.toDataURL("image/jpeg", 0.92)); } catch (e) {} }
+      // 2) Sinon : même page mise en forme pour l'impression (Enregistrer au format PDF)
+      if (!imgs) {
+        r = [await render("plan", false), await render("sat", false)];
+        const old = document.getElementById("printSheet"); if (old) old.remove();
+        const sh = document.createElement("div"); sh.id = "printSheet";
+        sh.innerHTML = "<h2></h2><p></p><h3>Plan</h3><div></div><h3>Satellite</h3><div></div><small>Plan © Esri, HERE, Garmin, © OpenStreetMap contributors  |  Imagerie © Esri, Maxar, Earthstar Geographics</small>";
+        sh.querySelector("h2").textContent = CONFIG.title;
+        sh.querySelector("p").textContent = fr(total, 2) + " km  ·  " + pts.length + " points GPS";
+        const slots = sh.querySelectorAll("div"); r.forEach((x, i) => slots[i].appendChild(x.c));
+        document.body.appendChild(sh);
+        window.print();
+        return;
+      }
+      const [imgPlan, imgSat] = imgs;
+      const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+      doc.setTextColor(29, 42, 29);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(22); doc.text(CONFIG.title, 105, 18, { align: "center" });
+      doc.setFont("helvetica", "normal"); doc.setFontSize(12);
+      doc.text(fr(total, 2) + " km  -  " + pts.length + " points GPS", 105, 26, { align: "center" });
+      doc.setFontSize(10); doc.setFont("helvetica", "bold");
+      doc.text("Plan", 10, 37); doc.addImage(imgPlan, "JPEG", 10, 39, 190, 116);
+      doc.text("Satellite", 10, 164); doc.addImage(imgSat, "JPEG", 10, 166, 190, 116);
+      doc.setDrawColor(200, 204, 198); doc.rect(10, 39, 190, 116); doc.rect(10, 166, 190, 116);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(110, 120, 110);
+      doc.text("Plan © Esri, HERE, Garmin, © OpenStreetMap contributors  |  Imagerie © Esri, Maxar, Earthstar Geographics", 105, 289, { align: "center" });
+      doc.save(CONFIG.gpxFileName.replace(/\.gpx$/i, "") + ".pdf");
+    } catch (err) {
+      alert("Impossible de créer le PDF : " + err.message);
+    } finally {
+      btnPdf.disabled = false; btnPdf.textContent = label;
+    }
   });
 })();
 </script>
