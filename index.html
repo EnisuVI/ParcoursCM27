@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mon parcours</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -156,6 +156,21 @@
   #printSheet canvas { display: block; width: 190mm; height: 116mm; border: .2mm solid #c8ccc6; }
   #printSheet small { position: absolute; left: 0; right: 0; bottom: 6mm; font-size: 7pt; color: #6e786e; }
 }
+.btn.go { width: 100%; margin-top: 14px; padding: 12px; font-size: 1rem; font-weight: 600; background: var(--olive); border-color: var(--olive); color: #fff; }
+#nav { position: fixed; z-index: 1200; left: 50%; bottom: 0; transform: translateX(-50%); width: min(100%, 480px); background: var(--ink); color: #fff; border-radius: 18px 18px 0 0; padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -6px 24px rgba(0,0,0,.25); }
+#nav[hidden] { display: none; }
+.nv-main { display: flex; align-items: center; gap: 14px; }
+#nvArrow { flex: none; transition: transform .3s; }
+.nv-dist { font-size: 2.2rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.nv-txt { font-size: 1.05rem; margin-top: 4px; }
+.nv-sub { font-size: .85rem; opacity: .75; margin-top: 8px; min-height: 1em; }
+.nv-actions { display: flex; gap: 8px; margin-top: 12px; }
+.nv-actions .btn { flex: 1; text-align: center; text-decoration: none; background: #2a3330; color: #fff; border-color: #3a4540; }
+.nv-actions .btn.primary { background: var(--olive); border-color: var(--olive); }
+.nv-actions [hidden] { display: none; }
+.nav-on .panel { display: none; }
+.nav-on #map { position: absolute; inset: 0; }
+.nav-on .leaflet-bottom { margin-bottom: 170px; }
 </style>
 </head>
 <body>
@@ -188,12 +203,25 @@
     </div>
   </details>
 
+  <button type="button" class="btn go" id="btnGps">▶ Lancer le GPS</button>
   <div class="actions">
     <button type="button" class="btn" id="btnFit">Recentrer</button>
     <button type="button" class="btn" id="btnPdf">Télécharger en PDF</button>
     <button type="button" class="btn primary" id="btnGpx">Télécharger le GPX</button>
   </div>
 </aside>
+<div id="nav" hidden>
+  <div class="nv-main">
+    <svg id="nvArrow" viewBox="0 0 24 24" width="56" height="56" aria-hidden="true"><path d="M12 2 4 11h5v11h6V11h5z" fill="#fff"/></svg>
+    <div><div class="nv-dist" id="nvDist"></div><div class="nv-txt" id="nvTxt"></div></div>
+  </div>
+  <div class="nv-sub" id="nvSub"></div>
+  <div class="nv-actions">
+    <a class="btn primary" id="nvGo" target="_blank" rel="noopener" hidden>Aller au départ</a>
+    <button type="button" class="btn" id="nvFollow" hidden>Suivre</button>
+    <button type="button" class="btn" id="nvStop">Arrêter</button>
+  </div>
+</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -484,6 +512,140 @@ const COORDS = [50.51798,2.60965,50.51677,2.61071,50.51628,2.61118,50.51598,2.61
       btnPdf.disabled = false; btnPdf.textContent = label;
     }
   });
+  // ---- GPS : cœur de calcul (virages déduits du tracé, suivi de progression) ----
+  const brg = (a, b) => { const y = Math.sin((b[1] - a[1]) * rad) * Math.cos(b[0] * rad), x = Math.cos(a[0] * rad) * Math.sin(b[0] * rad) - Math.sin(a[0] * rad) * Math.cos(b[0] * rad) * Math.cos((b[1] - a[1]) * rad); return Math.atan2(y, x) / rad; };
+  const nrm = d => ((d % 360) + 540) % 360 - 180;
+  const hm = (a, b) => { const dl = (b[0] - a[0]) * rad, dn = (b[1] - a[1]) * rad, h = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dn / 2) ** 2; return 2 * 6371008.8 * Math.asin(Math.sqrt(h)); };
+  const turns = (() => {
+    const n = pts.length, d = new Array(n).fill(0), out = [];
+    const far = (i, k) => { let j = i; if (k > 0) while (j < n - 1 && cum[j] - cum[i] < k) j++; else while (j > 0 && cum[i] - cum[j] < -k) j--; return j; };
+    for (let i = 1; i < n - 1; i++) d[i] = nrm(brg(pts[i], pts[far(i, .03)]) - brg(pts[far(i, -.03)], pts[i]));
+    for (let i = 1; i < n - 1;) {
+      if (Math.abs(d[i]) < 25) { i++; continue; }
+      let j = i, m = i; const s = Math.sign(d[i]);
+      while (j + 1 < n - 1 && Math.sign(d[j + 1]) === s && Math.abs(d[j + 1]) >= 25) { j++; if (Math.abs(d[j]) > Math.abs(d[m])) m = j; }
+      const angle = nrm(brg(pts[j], pts[far(j, .04)]) - brg(pts[far(i, -.04)], pts[i]));
+      if (Math.abs(angle) >= 40 && cum[m] > .02 && cum[m] < total - .02) out.push({ km: cum[m], angle });
+      i = j + 1;
+    }
+    return out;
+  })();
+  const turnText = a => { const s = Math.abs(a), side = a > 0 ? "droite" : "gauche"; return s >= 150 ? "Fais demi-tour" : s >= 120 ? "Tourne franchement à " + side : s >= 70 ? "Tourne à " + side : "Légèrement à " + side; };
+  function proj(p, i0, i1) {
+    const c = Math.cos(p[0] * rad), k = 111320; let best = { d: Infinity };
+    for (let i = i0; i < i1; i++) {
+      const ax = (pts[i][1] - p[1]) * c * k, ay = (pts[i][0] - p[0]) * k, bx = (pts[i + 1][1] - p[1]) * c * k, by = (pts[i + 1][0] - p[0]) * k;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      const dd = Math.hypot(ax + t * dx, ay + t * dy);
+      if (dd < best.d) best = { d: dd, i, km: cum[i] + t * (cum[i + 1] - cum[i]), pt: [pts[i][0] + t * (pts[i + 1][0] - pts[i][0]), pts[i][1] + t * (pts[i + 1][1] - pts[i][1])] };
+    }
+    return best;
+  }
+  const ON = 60;            // m : tolérance autour du tracé
+  let seg = -1;             // segment courant (−1 = pas encore sur le tracé)
+  function track(p) {
+    const n = pts.length;
+    if (seg < 0) {
+      const g = proj(p, 0, n - 1);
+      if (hm(p, pts[0]) <= ON) seg = 0;
+      else if (g.d <= ON) seg = g.i;
+      else return { state: "far", d: g.d, toStart: hm(p, pts[0]) };
+    }
+    let a = seg, b = seg;
+    while (a > 0 && cum[seg] - cum[a] < .03) a--;
+    while (b < n - 1 && cum[b] - cum[seg] < .4) b++;
+    let w = proj(p, a, b);
+    if (w.d > ON) { const g = proj(p, 0, n - 1); if (g.d <= ON) w = g; else return { state: "off", d: g.d, pt: g.pt }; }
+    seg = w.i;
+    if (w.km >= total - .03) return { state: "done", km: total };
+    const next = turns.find(t => t.km > w.km + .005);
+    return { state: "on", km: w.km, next, dNext: (next ? next.km : total) - w.km };
+  }
+
+  // ---- GPS : interface (position en direct, instructions, hors-parcours) ----
+  const DEMO = /[?&]demo=1/.test(location.search);       // ?demo=1 : simule un trajet pour tester sans bouger
+  const nv = id => document.getElementById(id);
+  const hud = { box: nv("nav"), dist: nv("nvDist"), txt: nv("nvTxt"), sub: nv("nvSub"), arrow: nv("nvArrow"), go: nv("nvGo"), follow: nv("nvFollow") };
+  let watchId = null, demoId = null, follow = true, fitted = false, onRoute = false, addr, wake = null, me = null, acc = null, guide = null;
+  const dFmt = km => { const m = km * 1000; return m < 100 ? Math.round(m / 10) * 10 + " m" : m < 1000 ? Math.round(m / 50) * 50 + " m" : fr(km, 1) + " km"; };
+  const show = (arrow, dist, txt, sub) => {
+    hud.arrow.style.visibility = arrow == null ? "hidden" : "visible";
+    hud.arrow.style.transform = "rotate(" + (arrow || 0) + "deg)";
+    hud.dist.textContent = dist; hud.txt.textContent = txt; hud.sub.textContent = sub || "";
+  };
+  async function getAddr() {
+    try {
+      const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=fr&lat=" + pts[0][0] + "&lon=" + pts[0][1]);
+      const j = await r.json(), a = j.address || {};
+      return [a.house_number, a.road || a.pedestrian || a.path, a.town || a.city || a.village].filter(Boolean).join(" ") || null;
+    } catch (e) { return null; }
+  }
+  function onFix(pos) {
+    const p = [pos.coords.latitude, pos.coords.longitude], ac = pos.coords.accuracy || 0, ll = L.latLng(p);
+    if (!me) {
+      me = L.circleMarker(ll, { radius: 9, color: "#fff", weight: 3, fillColor: "#1d6fd1", fillOpacity: 1, interactive: false }).addTo(map);
+      acc = L.circle(ll, { radius: ac, stroke: false, fillColor: "#1d6fd1", fillOpacity: .12, interactive: false }).addTo(map);
+    } else { me.setLatLng(ll); acc.setLatLng(ll).setRadius(ac); }
+    if (ac > 100 && seg >= 0) { hud.sub.textContent = "Signal GPS faible (± " + Math.round(ac) + " m)"; return; }
+    const r = track(p);
+    hud.go.hidden = r.state !== "far";
+    if (guide) { map.removeLayer(guide); guide = null; }
+    if (r.state === "far") {
+      if (!fitted) { fitted = true; follow = false; map.fitBounds(L.latLngBounds(pts).extend(ll), { padding: [40, 40] }); }
+      if (addr === undefined) { addr = null; getAddr().then(a => { addr = a; }); }
+      const dest = pts[0][0] + "," + pts[0][1];
+      hud.go.href = /iPhone|iPad/.test(navigator.userAgent) ? "https://maps.apple.com/?dirflg=w&daddr=" + dest : "https://www.google.com/maps/dir/?api=1&travelmode=walking&destination=" + dest;
+      show(brg(p, pts[0]), dFmt(r.toStart / 1000), "Rejoins le départ", addr || "Départ : " + pts[0][0].toFixed(5) + ", " + pts[0][1].toFixed(5));
+      return;
+    }
+    if (!onRoute) { onRoute = true; follow = true; hud.follow.hidden = true; map.setView(ll, Math.max(map.getZoom(), 17)); }
+    if (r.state === "off") {
+      guide = L.polyline([ll, L.latLng(r.pt)], { color: "#1d6fd1", weight: 3, dashArray: "6 8", interactive: false }).addTo(map);
+      show(brg(p, r.pt), dFmt(r.d / 1000), "Hors parcours : reviens vers le tracé", "Le GPS reprend dès que tu rejoins le tracé");
+    } else if (r.state === "done") {
+      show(null, "🏁", "Tu es arrivé !", "Parcours de " + fr(total, 1) + " km terminé");
+    } else {
+      const n = r.next;
+      show(n && r.dNext < .3 ? n.angle : 0, dFmt(r.dNext),
+        n ? (r.dNext < .03 ? "Maintenant : " + turnText(n.angle).toLowerCase() : r.dNext > 1 ? "Tout droit, puis " + turnText(n.angle).toLowerCase() : turnText(n.angle)) : "Continue jusqu'à l'arrivée",
+        "Reste " + fr(total - r.km, 1) + " km");
+    }
+    if (follow) map.panTo(ll);
+  }
+  function onErr(e) { show(null, "", e.code === 1 ? "Localisation refusée : autorise-la pour ce site dans les réglages du navigateur." : "Signal GPS indisponible pour le moment…"); }
+  function startNav() {
+    document.body.classList.add("nav-on"); hud.box.hidden = false; map.invalidateSize();
+    seg = -1; follow = true; fitted = false; onRoute = false; addr = undefined; hud.go.hidden = true; hud.follow.hidden = true;
+    show(null, "…", "Recherche du signal GPS…");
+    if (DEMO) {
+      let step = 0, km = 0;
+      demoId = setInterval(() => {
+        step++; let p;
+        if (step <= 6) p = [pts[0][0] + .01 * (1 - step / 6), pts[0][1]];
+        else { km = Math.min(total, km + .12); const q = L.latLng(pointAt(km)); p = [q.lat, q.lng]; }
+        onFix({ coords: { latitude: p[0], longitude: p[1], accuracy: 5 } });
+      }, 1000);
+    } else if (navigator.geolocation) {
+      watchId = navigator.geolocation.watchPosition(onFix, onErr, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+    } else show(null, "", "La géolocalisation n'est pas disponible sur cet appareil.");
+    try { navigator.wakeLock && navigator.wakeLock.request("screen").then(l => { wake = l; }).catch(() => {}); } catch (e) {}
+  }
+  function stopNav() {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    clearInterval(demoId); watchId = demoId = null;
+    [me, acc, guide].forEach(l => l && map.removeLayer(l)); me = acc = guide = null;
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+    seg = -1;
+    document.body.classList.remove("nav-on"); hud.box.hidden = true; map.invalidateSize();
+    map.fitBounds(L.latLngBounds(pts), { padding: [30, 30] });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !hud.box.hidden && !wake && navigator.wakeLock) navigator.wakeLock.request("screen").then(l => { wake = l; }).catch(() => {});
+  });
+  map.on("dragstart", () => { if (!hud.box.hidden && onRoute) { follow = false; hud.follow.hidden = false; } });
+  hud.follow.addEventListener("click", () => { follow = true; hud.follow.hidden = true; if (me) map.setView(me.getLatLng(), Math.max(map.getZoom(), 17)); });
+  nv("btnGps").addEventListener("click", startNav);
+  nv("nvStop").addEventListener("click", stopNav);
 })();
 </script>
 </body>
